@@ -646,6 +646,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _service.value?.usbConnectionManager?.clearDiagLogs()
     }
 
+    val availableDriverNames: List<String>
+        get() = _service.value?.usbConnectionManager?.availableDriverNames ?: emptyList()
+
+    fun setDriverOverride(vendorId: Int, productId: Int, driverName: String?) {
+        _service.value?.usbConnectionManager?.setDriverOverrideAndReconnect(vendorId, productId, driverName)
+    }
+
     fun exportPacketsToJson(context: Context): Uri? {
         val packets = _packetList.value
         if (packets.isEmpty()) return null

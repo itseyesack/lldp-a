@@ -4,6 +4,7 @@ import android.content.Context
 import android.hardware.usb.*
 import android.os.Build
 import android.util.Log
+import com.net.lldpsniffer.data.SettingsStore
 import com.net.lldpsniffer.model.CapturedPacket
 import com.net.lldpsniffer.parser.PacketParser
 import com.net.lldpsniffer.usb.driver.AsixAx88179Driver
@@ -31,7 +32,8 @@ data class AdapterInfo(
     val productId: Int,
     val driverName: String?,
     val maxLinkMbps: Int?,
-    val supported: Boolean
+    val supported: Boolean,
+    val isManualDriverOverride: Boolean = false
 )
 
 /** A directly-connected host observed passively via any Ethernet frame it sent, not just LLDP/CDP. */
@@ -90,6 +92,32 @@ class UsbConnectionManager(private val context: Context) {
         AsixAx88772Driver()
     )
     private var activeVendorDriver: VendorAdapterDriver? = null
+    private val settingsStore = SettingsStore(context)
+
+    val availableDriverNames: List<String>
+        get() = vendorDrivers.map { it.name }
+
+    private fun resolveVendorDriver(device: UsbDevice): Pair<VendorAdapterDriver?, Boolean> {
+        vendorDrivers.firstOrNull { it.matches(device) }?.let { return it to false }
+        val overrideName = settingsStore.loadDriverOverrides()[SettingsStore.usbDeviceKey(device.vendorId, device.productId)]
+        if (overrideName != null) {
+            vendorDrivers.firstOrNull { it.name == overrideName }?.let { return it to true }
+        }
+        return null to false
+    }
+
+    fun setDriverOverrideAndReconnect(vendorId: Int, productId: Int, driverName: String?) {
+        val key = SettingsStore.usbDeviceKey(vendorId, productId)
+        settingsStore.saveDriverOverride(vendorId, productId, driverName)
+        logDiag("Saved manual driver override for $key: ${driverName ?: "Auto (none)"}")
+        val deviceToReconnect = synchronized(this) {
+            activeDevice?.takeIf { it.vendorId == vendorId && it.productId == productId }
+        }
+        if (deviceToReconnect != null) {
+            stopCapture()
+            startCapture(deviceToReconnect)
+        }
+    }
 
     private val usbManager: UsbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
 
@@ -333,14 +361,15 @@ class UsbConnectionManager(private val context: Context) {
             claimedInterfaces.clear()
             logDiag("UsbDeviceConnection opened successfully.")
 
-            val matchedInfoDriver = vendorDrivers.firstOrNull { it.matches(device) }
+            val (matchedInfoDriver, isManualOverride) = resolveVendorDriver(device)
             _adapterInfo.value = AdapterInfo(
                 deviceName = device.deviceName ?: "USB Ethernet Adapter",
                 vendorId = device.vendorId,
                 productId = device.productId,
                 driverName = matchedInfoDriver?.name,
                 maxLinkMbps = matchedInfoDriver?.maxLinkMbps,
-                supported = matchedInfoDriver != null
+                supported = matchedInfoDriver != null,
+                isManualDriverOverride = isManualOverride
             )
 
             // Diagnostic: if the kernel already owns this device (eth0/usb0/enx*), its
@@ -487,10 +516,11 @@ class UsbConnectionManager(private val context: Context) {
                     // of assuming RTL8153 - a device with no matching driver still gets a
                     // best-effort attempt (its default post-enumeration RX state may already
                     // work), just without chip-specific register bring-up.
-                    val matchedDriver = vendorDrivers.firstOrNull { it.matches(device) }
+                    val (matchedDriver, isManualOverride) = resolveVendorDriver(device)
                     activeVendorDriver = matchedDriver
                     if (matchedDriver != null) {
-                        logDiag("Matched vendor adapter driver: ${matchedDriver.name}")
+                        val source = if (isManualOverride) " (manual override)" else ""
+                        logDiag("Matched vendor adapter driver: ${matchedDriver.name}$source")
                         vendorRxConfirmed = matchedDriver.bringUp(device, connection, ::logDiag)
                         val initialStatus = matchedDriver.readLinkStatusLogged(connection, "Initial link status read")
                         _linkStatus.value = initialStatus

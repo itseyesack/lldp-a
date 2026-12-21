@@ -8,6 +8,7 @@ import com.net.lldpsniffer.model.CopyFormat
 import com.net.lldpsniffer.model.WebhookConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 class SettingsStore(context: Context) {
 
@@ -36,10 +37,14 @@ class SettingsStore(context: Context) {
         private const val KEY_HISTORY_LIMIT = "history_limit"
         private const val KEY_SMART_FINALIZATION_ENABLED = "smart_finalization_enabled"
         private const val KEY_SWITCH_MEMORY_LIMIT = "switch_memory_limit"
+        private const val KEY_DRIVER_OVERRIDES = "usb_driver_overrides_json"
 
         const val DEFAULT_HISTORY_LIMIT = 100
         const val HISTORY_LIMIT_UNLIMITED = -1
         const val DEFAULT_SWITCH_MEMORY_LIMIT = 20
+
+        fun usbDeviceKey(vendorId: Int, productId: Int): String =
+            String.format(Locale.US, "%04X:%04X", vendorId, productId)
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -190,5 +195,35 @@ class SettingsStore(context: Context) {
 
     fun saveSwitchMemoryLimit(limit: Int) {
         prefs.edit().putInt(KEY_SWITCH_MEMORY_LIMIT, limit.coerceAtLeast(1)).apply()
+    }
+
+    fun loadDriverOverrides(): Map<String, String> {
+        val stored = prefs.getString(KEY_DRIVER_OVERRIDES, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(stored)
+            val result = mutableMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optString(key, "")
+                if (value.isNotEmpty()) result[key] = value
+            }
+            result
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveDriverOverride(vendorId: Int, productId: Int, driverName: String?) {
+        val updated = loadDriverOverrides().toMutableMap()
+        val key = usbDeviceKey(vendorId, productId)
+        if (driverName.isNullOrBlank()) {
+            updated.remove(key)
+        } else {
+            updated[key] = driverName
+        }
+        val obj = JSONObject()
+        updated.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_DRIVER_OVERRIDES, obj.toString()).apply()
     }
 }

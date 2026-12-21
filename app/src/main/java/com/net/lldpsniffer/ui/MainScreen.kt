@@ -195,6 +195,11 @@ fun MainScreen(
             AdapterInfoDialog(
                 adapterInfo = info,
                 linkStatus = linkStatus,
+                availableDrivers = viewModel.availableDriverNames,
+                onSelectDriverOverride = { driverName ->
+                    viewModel.setDriverOverride(info.vendorId, info.productId, driverName)
+                    showAdapterInfoDialog = false
+                },
                 onDismiss = { showAdapterInfoDialog = false }
             )
         }
