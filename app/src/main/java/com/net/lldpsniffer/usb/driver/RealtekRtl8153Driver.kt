@@ -16,6 +16,10 @@ class RealtekRtl8153Driver : VendorAdapterDriver {
         const val RTL8152_PID = 0x8152
         const val RTL8156_PID = 0x8156
 
+        // Lenovo's rebrand of the RTL8153 ("ThinkpadUSBLAN", r8152-backed).
+        const val LENOVO_VID = 0x17EF
+        const val LENOVO_THINKPAD_USB_LAN_PID = 0x7205
+
         private const val VENDOR_REQ_SET_REGS = 0x05
         private const val VENDOR_REQ_GET_REGS = 0x05
         private const val REQUEST_TYPE_VENDOR_OUT = 0x40
@@ -84,8 +88,9 @@ class RealtekRtl8153Driver : VendorAdapterDriver {
     override val maxLinkMbps = 1000
 
     override fun matches(device: UsbDevice): Boolean {
-        return device.vendorId == REALTEK_VID &&
-            device.productId in setOf(RTL8153_PID, RTL8152_PID, RTL8156_PID)
+        return (device.vendorId == REALTEK_VID &&
+            device.productId in setOf(RTL8153_PID, RTL8152_PID, RTL8156_PID)) ||
+            (device.vendorId == LENOVO_VID && device.productId == LENOVO_THINKPAD_USB_LAN_PID)
     }
 
     // laneMask matches the kernel's per-width shift: ocp_write_byte uses `index & 3`

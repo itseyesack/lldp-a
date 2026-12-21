@@ -14,4 +14,7 @@
 
     <!-- Catch any ASIX device by Vendor ID 2965 (0x0B95) -->
     <usb-device vendor-id="2965" />
+
+    <!-- Lenovo ThinkPad USB LAN / RTL8153 rebrand (VID: 0x17EF = 6127, PID: 0x7205 = 29189) -->
+    <usb-device vendor-id="6127" product-id="29189" />
 </resources>
