@@ -604,4 +604,51 @@ class MainViewModelFinalizationTest {
         assertTrue(profileIds.contains("00:00:00:00:00:02"))
         assertFalse(profileIds.contains("00:00:00:00:00:01"))
     }
+
+    @Test
+    fun testFastPortMove_SplitsSessionAndDoesNotLeakStaleFields() = runTest {
+        // Port 1: Gi3/0/38 with CDP + LLDP (portDescription populated from LLDP)
+        viewModel.onLinkStateChanged(true)
+        viewModel.onPacketForRecord(createCdpPacket(portId = "GigabitEthernet3/0/38"))
+        val lldpPort1 = createLldpPacket(portId = "Gi3/0/38").let {
+            it.copy(lldpFrame = it.lldpFrame!!.copy(portDescription = "GigabitEthernet3/0/38"))
+        }
+        viewModel.onPacketForRecord(lldpPort1)
+
+        val port1Id = viewModel.currentRecord.value?.id
+        assertNotNull(port1Id)
+        assertEquals(1, viewModel.history.value.size)
+        assertEquals("GigabitEthernet3/0/38", viewModel.history.value[0].portDescription)
+
+        // Move cable to Port 2 in <5s (shorter than the 5s link-down debounce)
+        viewModel.onLinkStateChanged(false)
+        advanceTimeBy(4_200)
+        viewModel.onLinkStateChanged(true)
+
+        // Port 2 CDP arrives before Port 2 LLDP
+        viewModel.onPacketForRecord(createCdpPacket(portId = "GigabitEthernet3/0/37"))
+
+        val port2Record = viewModel.currentRecord.value
+        assertNotNull(port2Record)
+        assertNotEquals(port1Id, port2Record!!.id)
+        assertEquals("GigabitEthernet3/0/37", port2Record.portId)
+        // Must NOT carry stale portDescription or hasLldp from Port 1
+        assertNull(port2Record.portDescription)
+        assertFalse(port2Record.hasLldp)
+
+        // Port 1 must remain intact in history
+        assertEquals(1, viewModel.history.value.size)
+        assertEquals(port1Id, viewModel.history.value[0].id)
+        assertEquals("GigabitEthernet3/0/38", viewModel.history.value[0].portDescription)
+
+        // Port 2 LLDP arrives - finalizes as a second distinct history entry
+        val lldpPort2 = createLldpPacket(portId = "Gi3/0/37").let {
+            it.copy(lldpFrame = it.lldpFrame!!.copy(portDescription = "GigabitEthernet3/0/37"))
+        }
+        viewModel.onPacketForRecord(lldpPort2)
+
+        assertEquals(2, viewModel.history.value.size)
+        assertEquals("GigabitEthernet3/0/37", viewModel.history.value[0].portDescription)
+        assertEquals("GigabitEthernet3/0/38", viewModel.history.value[1].portDescription)
+    }
 }

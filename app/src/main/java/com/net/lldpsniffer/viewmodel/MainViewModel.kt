@@ -20,6 +20,7 @@ import com.net.lldpsniffer.model.WebhookConfig
 import com.net.lldpsniffer.model.identityChangedBy
 import com.net.lldpsniffer.model.isComplete
 import com.net.lldpsniffer.model.mergeWithPacket
+import com.net.lldpsniffer.model.movedToDifferentPort
 import com.net.lldpsniffer.model.toJson
 import com.net.lldpsniffer.service.PacketSnifferService
 import com.net.lldpsniffer.usb.AdapterInfo
@@ -140,6 +141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentSessionId: String? = null
     private var sessionFinalizedThisSession = false
     private var linkDownDebounceJob: Job? = null
+    private var pendingLinkFlapCheck = false
     private var soloHostCheckJob: Job? = null
     private var sessionTimeoutJob: Job? = null
     private var webhookPolicy: WebhookSendPolicy? = null
@@ -201,34 +203,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @VisibleForTesting
     internal fun onLinkStateChanged(linkUp: Boolean?) {
         if (linkUp == true) {
+            if (linkDownDebounceJob != null) {
+                pendingLinkFlapCheck = true
+            }
             linkDownDebounceJob?.cancel()
             linkDownDebounceJob = null
             if (currentSessionId == null) {
-                currentSessionId = UUID.randomUUID().toString()
-                sessionFinalizedThisSession = false
-                webhookPolicy = WebhookSendPolicy()
-                // Deadline: if neither protocol pair completes the record within 60s of the
-                // session starting (single-protocol switch left plugged in), post what we have
-                // so the webhook doesn't wait indefinitely for a link-down that may not come.
-                webhookDeadlineJob?.cancel()
-                webhookDeadlineJob = viewModelScope.launch {
-                    delay(60_000)
-                    maybeSendSessionWebhook(allowBaseSend = true)
-                }
-                _currentRecord.value = null
-                _currentRecordFinalized.value = false
-                _soloHostPeer.value = null
-                soloHostCheckJob?.cancel()
-                // If a full minute passes with no LLDP/CDP frame but exactly one other host is
-                // seen on the link, this is very likely a direct connection to an end device
-                // (laptop, phone) rather than a switch, which would normally emit frames within
-                // 30-60s - so show "connected to a host" instead of an indefinite spinner.
-                soloHostCheckJob = viewModelScope.launch {
-                    delay(60_000)
-                    if (_currentRecord.value == null) {
-                        peerDevices.value.singleOrNull()?.let { _soloHostPeer.value = it }
-                    }
-                }
+                startNewSession()
             }
         } else {
             if (currentSessionId != null && linkDownDebounceJob == null) {
@@ -240,19 +221,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startNewSession() {
+        currentSessionId = UUID.randomUUID().toString()
+        sessionFinalizedThisSession = false
+        pendingLinkFlapCheck = false
+        webhookPolicy = WebhookSendPolicy()
+        // Deadline: if neither protocol pair completes the record within 60s of the
+        // session starting (single-protocol switch left plugged in), post what we have
+        // so the webhook doesn't wait indefinitely for a link-down that may not come.
+        webhookDeadlineJob?.cancel()
+        webhookDeadlineJob = viewModelScope.launch {
+            delay(60_000)
+            maybeSendSessionWebhook(allowBaseSend = true)
+        }
+        _currentRecord.value = null
+        _currentRecordFinalized.value = false
+        _soloHostPeer.value = null
+        soloHostCheckJob?.cancel()
+        // If a full minute passes with no LLDP/CDP frame but exactly one other host is
+        // seen on the link, this is very likely a direct connection to an end device
+        // (laptop, phone) rather than a switch, which would normally emit frames within
+        // 30-60s - so show "connected to a host" instead of an indefinite spinner.
+        soloHostCheckJob = viewModelScope.launch {
+            delay(60_000)
+            if (_currentRecord.value == null) {
+                peerDevices.value.singleOrNull()?.let { _soloHostPeer.value = it }
+            }
+        }
+    }
+
     @VisibleForTesting
     internal fun onPacketForRecord(packet: CapturedPacket) {
         var sessionId = currentSessionId ?: return
         if (packet.lldpFrame == null && packet.cdpFrame == null) return
 
         var base = _currentRecord.value
-        var isNewRecord = base == null
-        if (base == null) base = MergedSwitchportRecord(id = sessionId, startTime = System.currentTimeMillis())
+        if (pendingLinkFlapCheck) {
+            pendingLinkFlapCheck = false
+            if (base != null && base.movedToDifferentPort(packet)) {
+                _service.value?.usbConnectionManager?.logDiag(
+                    "Cable moved after brief link flap (from port=${base.portId} to ${packet.lldpFrame?.portId ?: packet.cdpFrame?.portId}) - starting new session."
+                )
+                finalizeSession()
+                startNewSession()
+                sessionId = currentSessionId ?: return
+                base = null
+            }
+        }
 
-        // Cable-move detection removed: identityChangedBy() can't handle protocol formatting
-        // differences (LLDP "Gi2/0/12" vs CDP "GigabitEthernet2/0/12") and triggers false
-        // positives during normal dual-protocol merge. If needed later, reimplement with
-        // protocol-specific field tracking.
+        val isNewRecord = base == null
+        if (base == null) base = MergedSwitchportRecord(id = sessionId, startTime = System.currentTimeMillis())
 
         if (isNewRecord) {
             // Some switches only ever advertise one of LLDP/CDP, so a dual-protocol signal
@@ -502,6 +520,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         maybeSendSessionWebhook(allowBaseSend = true)
         currentSessionId = null
         sessionFinalizedThisSession = false
+        pendingLinkFlapCheck = false
         linkDownDebounceJob = null
         soloHostCheckJob?.cancel()
         soloHostCheckJob = null

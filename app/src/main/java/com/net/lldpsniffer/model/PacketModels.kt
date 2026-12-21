@@ -187,6 +187,31 @@ fun MergedSwitchportRecord.identityChangedBy(packet: CapturedPacket): Boolean {
     return false
 }
 
+/**
+ * True if [packet] clearly comes from a different physical switchport than this record,
+ * using canonical [PortId.key] comparison so protocol abbreviations like LLDP "Gi3/0/38"
+ * and CDP "GigabitEthernet3/0/38" are treated as the same port.
+ */
+fun MergedSwitchportRecord.movedToDifferentPort(packet: CapturedPacket): Boolean {
+    val incomingPort = packet.lldpFrame?.portId ?: packet.cdpFrame?.portId
+    if (portId != null && incomingPort != null &&
+        PortId(portId).key != PortId(incomingPort).key
+    ) {
+        return true
+    }
+    val incomingIp = packet.lldpFrame?.managementAddress ?: packet.cdpFrame?.addresses?.firstOrNull()
+    if (managementIp != null && incomingIp != null && managementIp != incomingIp) {
+        return true
+    }
+    val incomingChassis = packet.lldpFrame?.chassisId
+    if (hasLldp && chassisId != null && incomingChassis != null &&
+        !chassisId.equals(incomingChassis, ignoreCase = true)
+    ) {
+        return true
+    }
+    return false
+}
+
 fun MergedSwitchportRecord.displayTitle(): String =
     name ?: "${switchName ?: "Unnamed"} · ${portId ?: "?"}"
 
